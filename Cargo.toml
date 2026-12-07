@@ -1,0 +1,10 @@
+[package]
+name = "rustboard"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+iced = { version = "0.14", features = ["canvas", "advanced", "image", "tokio"] }
+image = "0.25"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+uuid = { version = "1", features = ["v4"]}
