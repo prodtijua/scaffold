@@ -6,7 +6,7 @@ use iced::{Background, Border, Color, Element, Fill, Theme};
 pub(crate) fn sidebar(current_page: Page, radii: CornerRadii) -> Element<'static, Message> {
     container(
         column![
-            text("Rustboard").size(24),
+            text("Scaffold").size(24),
             text("Workspace").size(12).style(|theme: &Theme| text::Style {
                 color: Some(Palette::from_theme(theme).text_muted),
             }),

@@ -2644,7 +2644,7 @@ impl Page {
 
 fn main() -> iced::Result {
     iced::application(Planner::new, update, view)
-        .title("Rustboard")
+        .title("Scaffold")
         .window_size(iced::Size::new(1100.0, 700.0))
         .theme(|state: &Planner| state.theme.to_iced_theme())
         .subscription(subscription)
@@ -3069,7 +3069,7 @@ mod tests {
     #[test]
     fn image_block_upload_aspect_locked_resize_move_and_connections() {
         let temp_path = std::env::temp_dir().join(format!(
-            "rustboard_test_img_{}.png",
+            "scaffold_test_img_{}.png",
             Uuid::new_v4()
         ));
         let img = image::RgbaImage::new(800, 400);

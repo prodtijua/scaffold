@@ -11,7 +11,7 @@ use crate::theme::{AppTheme, DEFAULT_CORNER_RADIUS, MAX_CORNER_RADIUS, MIN_CORNE
 fn data_dir() -> PathBuf {
     if let Ok(xdg_data_home) = env::var("XDG_DATA_HOME") {
         if !xdg_data_home.is_empty() {
-            return PathBuf::from(xdg_data_home).join("rustboard");
+            return PathBuf::from(xdg_data_home).join("scaffold");
         }
     }
 
@@ -20,7 +20,7 @@ fn data_dir() -> PathBuf {
             return PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("rustboard");
+                .join("scaffold");
         }
     }
 
@@ -30,7 +30,7 @@ fn data_dir() -> PathBuf {
 pub(crate) fn storage_path() -> PathBuf {
     let dir = data_dir();
     if dir == Path::new(".") {
-        PathBuf::from("rustboard_boards.json")
+        PathBuf::from("scaffold_boards.json")
     } else {
         dir.join("boards.json")
     }
@@ -39,7 +39,7 @@ pub(crate) fn storage_path() -> PathBuf {
 pub(crate) fn theme_path() -> PathBuf {
     let dir = data_dir();
     if dir == Path::new(".") {
-        PathBuf::from("rustboard_theme.txt")
+        PathBuf::from("scaffold_theme.txt")
     } else {
         dir.join("theme.txt")
     }
@@ -65,7 +65,7 @@ pub(crate) fn save_theme(theme: AppTheme) {
 pub(crate) fn corner_radius_path() -> PathBuf {
     let dir = data_dir();
     if dir == Path::new(".") {
-        PathBuf::from("rustboard_corner_radius.txt")
+        PathBuf::from("scaffold_corner_radius.txt")
     } else {
         dir.join("corner_radius.txt")
     }
@@ -94,7 +94,7 @@ pub(crate) fn save_corner_radius(radius: f32) {
 pub(crate) fn week_start_path() -> PathBuf {
     let dir = data_dir();
     if dir == Path::new(".") {
-        PathBuf::from("rustboard_week_start.txt")
+        PathBuf::from("scaffold_week_start.txt")
     } else {
         dir.join("week_start.txt")
     }
