@@ -18,10 +18,11 @@ use iced::{
 
 use crate::models::{BlockContent, BlockSide, Board, CanvasBlock, Connection, ConnectionStyle};
 use crate::theme::{CornerRadii, Palette};
-use crate::{CanvasDrag, Message, Page, Planner};
+use crate::{CanvasDrag, GRID_SIZE, Message, Page, Planner, snap_to_grid};
 
 const PORT_MARGIN: f32 = 16.0;
 const PORT_SPAN: f32 = 30.0;
+const GRID_MAJOR_EVERY: i32 = 5;
 
 const CONNECTION_COLORS: &[(&str, [f32; 3])] = &[
     ("Gray", [0.72, 0.72, 0.72]),
@@ -36,6 +37,18 @@ pub(crate) fn board_canvas<'a>(state: &'a Planner, board: &'a Board) -> Element<
     let zoom = board.zoom;
     let zoom_percent = (zoom * 100.0).round() as i32;
     let radii = state.radii();
+    let snap_active = board.snap_to_grid;
+
+    let snap_toggle = button(text(if snap_active { "Snap: On" } else { "Snap: Off" }).size(13))
+        .on_press(Message::ToggleSnapToGrid)
+        .padding([6, 11])
+        .style(move |theme, status| {
+            if snap_active {
+                active_pill_button_style(theme, status, radii)
+            } else {
+                secondary_toolbar_button_style(theme, status, radii)
+            }
+        });
 
     let top_bar = container(
         row![
@@ -66,6 +79,8 @@ pub(crate) fn board_canvas<'a>(state: &'a Planner, board: &'a Board) -> Element<
                 .padding([8, 14])
                 .style(move |t, s| toolbar_button_style(t, s, radii)),
             Space::new().width(8),
+            snap_toggle,
+            Space::new().width(4),
             button(text("-").size(14))
                 .on_press(Message::ZoomOut)
                 .padding([6, 11])
@@ -1471,12 +1486,41 @@ impl Widget<Message, Theme, Renderer> for BoardViewport<'_> {
             LocalDrag::Pan { offset, .. } => (*offset, None),
             LocalDrag::MoveBlock {
                 block_id, offset, ..
-            } => (Vector::ZERO, Some((block_id.as_str(), *offset))),
+            } => {
+                let effective_offset = if self.board.snap_to_grid {
+                    if let Some(block) = self.board.blocks.iter().find(|b| b.id == *block_id) {
+                        let zoom = self.board.zoom;
+                        let snapped_x = snap_to_grid(block.x + offset.x / zoom);
+                        let snapped_y = snap_to_grid(block.y + offset.y / zoom);
+                        Vector::new((snapped_x - block.x) * zoom, (snapped_y - block.y) * zoom)
+                    } else {
+                        *offset
+                    }
+                } else {
+                    *offset
+                };
+                (Vector::ZERO, Some((block_id.as_str(), effective_offset)))
+            }
             _ => (Vector::ZERO, None),
         };
         let is_dragging = !matches!(state.drag, LocalDrag::None) || self.active_drag.is_some();
 
         renderer.with_layer(clipped_viewport, |renderer| {
+            // 0. World-space grid background
+            let mut grid_frame = canvas::Frame::new(renderer, bounds.size());
+            draw_canvas_grid(
+                &mut grid_frame,
+                bounds.size(),
+                self.board.pan_x + pan_offset.x,
+                self.board.pan_y + pan_offset.y,
+                self.board.zoom,
+                Palette::from_theme(theme),
+            );
+            let grid_geom = grid_frame.into_geometry();
+            renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+                renderer.draw_geometry(grid_geom);
+            });
+
             // 1. Empty board hint
             if self.blocks.is_empty() {
                 if let (Some(child), Some(child_tree), Some(child_layout)) = (
@@ -1659,6 +1703,63 @@ impl Widget<Message, Theme, Renderer> for BoardViewport<'_> {
             Some(overlay::Group::with_children(overlays).overlay())
         }
     }
+}
+
+fn draw_canvas_grid(
+    frame: &mut canvas::Frame,
+    bounds_size: Size,
+    pan_x: f32,
+    pan_y: f32,
+    zoom: f32,
+    palette: Palette,
+) {
+    let step = (GRID_SIZE * zoom).max(4.0);
+
+    let ix_start = (-pan_x / step).floor() as i32;
+    let ix_end = ((bounds_size.width - pan_x) / step).ceil() as i32;
+    let iy_start = (-pan_y / step).floor() as i32;
+    let iy_end = ((bounds_size.height - pan_y) / step).ceil() as i32;
+
+    let mut minor_builder = canvas::path::Builder::new();
+    let mut major_builder = canvas::path::Builder::new();
+
+    for ix in ix_start..=ix_end {
+        let x = (pan_x + ix as f32 * step).round() + 0.5;
+        let builder = if ix.rem_euclid(GRID_MAJOR_EVERY) == 0 {
+            &mut major_builder
+        } else {
+            &mut minor_builder
+        };
+        builder.move_to(Point::new(x, 0.0));
+        builder.line_to(Point::new(x, bounds_size.height));
+    }
+
+    for iy in iy_start..=iy_end {
+        let y = (pan_y + iy as f32 * step).round() + 0.5;
+        let builder = if iy.rem_euclid(GRID_MAJOR_EVERY) == 0 {
+            &mut major_builder
+        } else {
+            &mut minor_builder
+        };
+        builder.move_to(Point::new(0.0, y));
+        builder.line_to(Point::new(bounds_size.width, y));
+    }
+
+    let minor_path = minor_builder.build();
+    let major_path = major_builder.build();
+
+    frame.stroke(
+        &minor_path,
+        canvas::Stroke::default()
+            .with_color(palette.grid_line)
+            .with_width(1.0),
+    );
+    frame.stroke(
+        &major_path,
+        canvas::Stroke::default()
+            .with_color(palette.grid_line_major)
+            .with_width(1.0),
+    );
 }
 
 fn static_connections_bounds(board: &Board, exclude_block_id: Option<&str>) -> Option<Rectangle> {

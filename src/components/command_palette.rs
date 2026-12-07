@@ -1,8 +1,9 @@
-use iced::widget::{Id, button, column, container, scrollable, text, text_input};
+use iced::widget::{Id, Space, button, column, container, scrollable, text, text_input};
 use iced::{Background, Border, Color, Element, Fill, Theme};
 
+use crate::components::CalendarView;
 use crate::models::Board;
-use crate::theme::Palette;
+use crate::theme::{Palette, SEMIBOLD_FONT};
 use crate::{Message, Page, Planner};
 
 pub const INPUT_ID: &str = "command_palette_input";
@@ -26,8 +27,16 @@ pub fn filtered_commands(query: &str, boards: &[Board]) -> Vec<Command> {
             action: Message::Navigate(Page::Boards),
         },
         Command {
-            name: String::from("Go to Planner"),
-            action: Message::Navigate(Page::Planner),
+            name: String::from("Open Planner (Month View)"),
+            action: Message::OpenPlanner(CalendarView::Month),
+        },
+        Command {
+            name: String::from("Open Planner (Today)"),
+            action: Message::OpenPlanner(CalendarView::Day),
+        },
+        Command {
+            name: String::from("Open Planner (Year View)"),
+            action: Message::OpenPlanner(CalendarView::Year),
         },
         Command {
             name: String::from("Go to Settings"),
@@ -123,15 +132,42 @@ pub fn command_palette(state: &Planner) -> Element<'_, Message> {
             text_input("Search commands or boards...", &state.command_query)
                 .id(Id::new(INPUT_ID))
                 .on_input(Message::CommandPaletteQueryChanged)
-                .padding(12),
+                .padding([10, 12])
+                .style(move |theme: &Theme, status| {
+                    let p = Palette::from_theme(theme);
+                    let border_color = match status {
+                        text_input::Status::Focused { .. } => p.border_focus,
+                        text_input::Status::Hovered => p.border_strong,
+                        text_input::Status::Active | text_input::Status::Disabled => p.border,
+                    };
+                    text_input::Style {
+                        background: Background::Color(p.input_bg),
+                        border: Border {
+                            color: border_color,
+                            width: 1.0,
+                            radius: radii.sm.into(),
+                        },
+                        icon: p.text_muted,
+                        placeholder: p.text_subtle,
+                        value: p.text_primary,
+                        selection: p.selection,
+                    }
+                }),
+            container(Space::new().width(Fill).height(1))
+                .width(Fill)
+                .style(|theme: &Theme| container::Style {
+                    background: Some(Background::Color(Palette::from_theme(theme).border_subtle)),
+                    ..Default::default()
+                }),
             command_list,
             text("↑/↓ or Ctrl+J/K to navigate  •  Enter to select  •  Esc to close")
                 .size(12)
+                .font(SEMIBOLD_FONT)
                 .style(|theme: &Theme| text::Style {
-                    color: Some(Palette::from_theme(theme).text_muted),
+                    color: Some(Palette::from_theme(theme).text_subtle),
                 }),
         ]
-        .spacing(8)
+        .spacing(10)
         .padding(16),
     )
     .width(500)
@@ -142,7 +178,7 @@ pub fn command_palette(state: &Planner) -> Element<'_, Message> {
             border: Border {
                 color: p.border_strong,
                 width: 1.0,
-                radius: radii.md.into(),
+                radius: radii.lg.into(),
             },
             ..Default::default()
         }

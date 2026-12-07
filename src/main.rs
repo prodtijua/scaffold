@@ -1,7 +1,8 @@
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::alignment::Vertical;
+use iced::border;
 use iced::keyboard::key::{Key, Named};
 use iced::widget::{
     Id, Space, button, canvas, column, container, grid, operation, row, scrollable, slider, stack,
@@ -9,7 +10,7 @@ use iced::widget::{
 };
 use iced::{
     Background, Border, Color, Element, Fill, Point, Rectangle, Renderer, Subscription, Task, Theme,
-    keyboard, mouse, window,
+    keyboard, mouse, time, window,
 };
 use uuid::Uuid;
 
@@ -19,14 +20,17 @@ mod storage;
 mod theme;
 
 use components::{
-    COMMAND_PALETTE_INPUT_ID, WeekStart, board_canvas, command_palette, current_date,
-    current_unix_secs, filtered_commands, header, monthly_calendar, sidebar,
+    COMMAND_PALETTE_INPUT_ID, CalendarView, DAY_TIMELINE_SCROLLABLE_ID, WeekStart, board_canvas,
+    command_palette, current_date, current_time_minutes, current_unix_secs, daily_calendar,
+    day_timeline_scroll_y, filtered_commands, header, monthly_calendar, shift_date, sidebar,
+    today_widget, yearly_calendar,
 };
 use models::{
     BlockContent, BlockSide, Board, CanvasBlock, Connection, ConnectionStyle, TodoItem,
 };
 use theme::{
-    AppTheme, CornerRadii, DEFAULT_CORNER_RADIUS, MAX_CORNER_RADIUS, MIN_CORNER_RADIUS, Palette,
+    AppTheme, BOLD_FONT, CornerRadii, DEFAULT_CORNER_RADIUS, MAX_CORNER_RADIUS, MIN_CORNER_RADIUS,
+    Palette, SEMIBOLD_FONT,
 };
 
 const CREATE_BOARD_INPUT_ID: &str = "create_board_input";
@@ -38,7 +42,12 @@ const MIN_BLOCK_WIDTH: f32 = 180.0;
 const MIN_BLOCK_HEIGHT: f32 = 130.0;
 const MIN_IMAGE_SIZE: f32 = 60.0;
 const MAX_INITIAL_IMAGE_SIZE: f32 = 360.0;
+pub(crate) const GRID_SIZE: f32 = 20.0;
 const THEME_TRANSITION_DURATION_SECS: f32 = 0.42;
+
+pub(crate) fn snap_to_grid(value: f32) -> f32 {
+    (value / GRID_SIZE).round() * GRID_SIZE
+}
 
 #[derive(Debug, Clone)]
 struct ThemeTransition {
@@ -88,7 +97,10 @@ struct Planner {
     connections_revision: u64,
     calendar_year: i32,
     calendar_month: u32,
+    calendar_view: CalendarView,
+    selected_day: (i32, u32, u32),
     today: (i32, u32, u32),
+    current_time_mins: u32,
     theme: AppTheme,
     corner_radius: f32,
     week_start: WeekStart,
@@ -123,7 +135,10 @@ impl Default for Planner {
             connections_revision: 0,
             calendar_year: today.0,
             calendar_month: today.1,
+            calendar_view: CalendarView::default(),
+            selected_day: today,
             today,
+            current_time_mins: current_time_minutes(),
             theme: AppTheme::default(),
             corner_radius: DEFAULT_CORNER_RADIUS,
             week_start: WeekStart::default(),
@@ -216,8 +231,13 @@ impl Planner {
         let block_id = Uuid::new_v4().to_string();
         let added = if let Some(board) = self.active_board_mut() {
             let offset = (board.blocks.len() % 6) as f32 * 28.0;
-            let x = (-board.pan_x + 48.0 + offset) / board.zoom;
-            let y = (-board.pan_y + 48.0 + offset) / board.zoom;
+            let raw_x = (-board.pan_x + 48.0 + offset) / board.zoom;
+            let raw_y = (-board.pan_y + 48.0 + offset) / board.zoom;
+            let (x, y) = if board.snap_to_grid {
+                (snap_to_grid(raw_x), snap_to_grid(raw_y))
+            } else {
+                (raw_x, raw_y)
+            };
             board.blocks.push(CanvasBlock {
                 id: block_id.clone(),
                 x,
@@ -307,6 +327,34 @@ fn resize_block_dimensions(block: &mut CanvasBlock, dx: f32, dy: f32, zoom: f32)
     }
 }
 
+fn snap_block_dimensions(block: &mut CanvasBlock) -> bool {
+    let (next_w, next_h) = match &block.content {
+        BlockContent::Image {
+            natural_width,
+            natural_height,
+            ..
+        } => {
+            let aspect = (*natural_width).max(1) as f32 / (*natural_height).max(1) as f32;
+            let min_w = MIN_IMAGE_SIZE.max(MIN_IMAGE_SIZE * aspect);
+            let w = snap_to_grid(block.width).max(min_w);
+            (w, w / aspect)
+        }
+        _ => (
+            snap_to_grid(block.width.max(MIN_BLOCK_WIDTH)),
+            snap_to_grid(block.height.max(MIN_BLOCK_HEIGHT)),
+        ),
+    };
+
+    if (next_w - block.width).abs() > f32::EPSILON || (next_h - block.height).abs() > f32::EPSILON
+    {
+        block.width = next_w;
+        block.height = next_h;
+        true
+    } else {
+        false
+    }
+}
+
 // The pages our application can display
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Page {
@@ -322,6 +370,7 @@ pub(crate) enum Page {
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     Navigate(Page),
+    OpenPlanner(CalendarView),
     OpenBoard(String),
     CreateBoard,
     NewBoardNameChanged(String),
@@ -377,6 +426,7 @@ pub(crate) enum Message {
     ZoomIn,
     ZoomOut,
     ResetCanvasView,
+    ToggleSnapToGrid,
     HoverBlock(Option<String>),
     HoverBlockExit(String),
     ClickBlockPort(String, BlockSide),
@@ -390,7 +440,15 @@ pub(crate) enum Message {
     DeleteSelectedConnection,
     CalendarPrevMonth,
     CalendarNextMonth,
+    CalendarPrevDay,
+    CalendarNextDay,
+    CalendarPrevYear,
+    CalendarNextYear,
     CalendarToday,
+    SelectCalendarDay(i32, u32, u32),
+    SelectCalendarMonth(i32, u32),
+    SetCalendarView(CalendarView),
+    CalendarTimeTick,
     ToggleLightTheme(bool),
     SetCornerRadius(f32),
     SetWeekStart(WeekStart),
@@ -417,6 +475,41 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             state.pending_delete_board_id = None;
             state.close_upload_image_modal();
             Task::none()
+        }
+        Message::OpenPlanner(view) => {
+            state.current_page = Page::Planner;
+            state.selected_board_id = None;
+            state.canvas_drag = None;
+            state.hovered_block_id = None;
+            state.pending_connection = None;
+            state.selected_connection_id = None;
+            state.creating_board = false;
+            state.new_board_name.clear();
+            state.command_palette_open = false;
+            state.command_query.clear();
+            state.command_palette_selected = 0;
+            state.pending_delete_board_id = None;
+            state.close_upload_image_modal();
+
+            let today = current_date();
+            state.today = today;
+            state.current_time_mins = current_time_minutes();
+            state.calendar_view = view;
+
+            if view == CalendarView::Day {
+                state.selected_day = today;
+                state.calendar_year = today.0;
+                state.calendar_month = today.1;
+                operation::scroll_to(
+                    Id::new(DAY_TIMELINE_SCROLLABLE_ID),
+                    operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(day_timeline_scroll_y(state.current_time_mins)),
+                    },
+                )
+            } else {
+                Task::none()
+            }
         }
         Message::OpenBoard(id) => {
             let now = current_unix_secs();
@@ -598,8 +691,13 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             let block_id = Uuid::new_v4().to_string();
             let added = if let Some(board) = state.active_board_mut() {
                 let offset = (board.blocks.len() % 6) as f32 * 28.0;
-                let x = (-board.pan_x + 48.0 + offset) / board.zoom;
-                let y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let raw_x = (-board.pan_x + 48.0 + offset) / board.zoom;
+                let raw_y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let (x, y) = if board.snap_to_grid {
+                    (snap_to_grid(raw_x), snap_to_grid(raw_y))
+                } else {
+                    (raw_x, raw_y)
+                };
                 board.blocks.push(CanvasBlock {
                     id: block_id.clone(),
                     x,
@@ -628,8 +726,13 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             let block_id = Uuid::new_v4().to_string();
             let added = if let Some(board) = state.active_board_mut() {
                 let offset = (board.blocks.len() % 6) as f32 * 28.0;
-                let x = (-board.pan_x + 48.0 + offset) / board.zoom;
-                let y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let raw_x = (-board.pan_x + 48.0 + offset) / board.zoom;
+                let raw_y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let (x, y) = if board.snap_to_grid {
+                    (snap_to_grid(raw_x), snap_to_grid(raw_y))
+                } else {
+                    (raw_x, raw_y)
+                };
                 board.blocks.push(CanvasBlock {
                     id: block_id,
                     x,
@@ -656,8 +759,13 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             let block_id = Uuid::new_v4().to_string();
             let added = if let Some(board) = state.active_board_mut() {
                 let offset = (board.blocks.len() % 6) as f32 * 28.0;
-                let x = (-board.pan_x + 48.0 + offset) / board.zoom;
-                let y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let raw_x = (-board.pan_x + 48.0 + offset) / board.zoom;
+                let raw_y = (-board.pan_y + 48.0 + offset) / board.zoom;
+                let (x, y) = if board.snap_to_grid {
+                    (snap_to_grid(raw_x), snap_to_grid(raw_y))
+                } else {
+                    (raw_x, raw_y)
+                };
                 board.blocks.push(CanvasBlock {
                     id: block_id,
                     x,
@@ -1206,10 +1314,24 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             let moved = if dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON {
                 if let Some(board) = state.active_board_mut() {
                     let zoom = board.zoom;
+                    let snap = board.snap_to_grid;
                     if let Some(block) = board.blocks.iter_mut().find(|b| b.id == block_id) {
-                        block.x += dx / zoom;
-                        block.y += dy / zoom;
-                        true
+                        let next_x = block.x + dx / zoom;
+                        let next_y = block.y + dy / zoom;
+                        let (final_x, final_y) = if snap {
+                            (snap_to_grid(next_x), snap_to_grid(next_y))
+                        } else {
+                            (next_x, next_y)
+                        };
+                        if (final_x - block.x).abs() > f32::EPSILON
+                            || (final_y - block.y).abs() > f32::EPSILON
+                        {
+                            block.x = final_x;
+                            block.y = final_y;
+                            true
+                        } else {
+                            false
+                        }
                     } else {
                         false
                     }
@@ -1242,7 +1364,27 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::EndCanvasDrag => {
-            if state.canvas_drag.take().is_some() {
+            if let Some(drag) = state.canvas_drag.take() {
+                if let CanvasDrag::ResizeBlock { block_id, .. } = drag {
+                    let snapped = if let Some(board) = state.active_board_mut() {
+                        if board.snap_to_grid {
+                            if let Some(block) =
+                                board.blocks.iter_mut().find(|b| b.id == block_id)
+                            {
+                                snap_block_dimensions(block)
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if snapped {
+                        state.bump_connections_revision();
+                    }
+                }
                 state.save_if_persistent();
             }
             Task::none()
@@ -1318,6 +1460,18 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             };
             if changed {
                 state.bump_connections_revision();
+                state.save_if_persistent();
+            }
+            Task::none()
+        }
+        Message::ToggleSnapToGrid => {
+            let toggled = if let Some(board) = state.active_board_mut() {
+                board.snap_to_grid = !board.snap_to_grid;
+                true
+            } else {
+                false
+            };
+            if toggled {
                 state.save_if_persistent();
             }
             Task::none()
@@ -1498,11 +1652,89 @@ fn update(state: &mut Planner, message: Message) -> Task<Message> {
             }
             Task::none()
         }
+        Message::CalendarPrevDay => {
+            let (y, m, d) = state.selected_day;
+            let prev = shift_date(y, m, d, -1);
+            state.selected_day = prev;
+            state.calendar_year = prev.0;
+            state.calendar_month = prev.1;
+            Task::none()
+        }
+        Message::CalendarNextDay => {
+            let (y, m, d) = state.selected_day;
+            let next = shift_date(y, m, d, 1);
+            state.selected_day = next;
+            state.calendar_year = next.0;
+            state.calendar_month = next.1;
+            Task::none()
+        }
+        Message::CalendarPrevYear => {
+            state.calendar_year -= 1;
+            Task::none()
+        }
+        Message::CalendarNextYear => {
+            state.calendar_year += 1;
+            Task::none()
+        }
         Message::CalendarToday => {
             let today = current_date();
             state.today = today;
+            state.current_time_mins = current_time_minutes();
             state.calendar_year = today.0;
             state.calendar_month = today.1;
+            state.selected_day = today;
+            if state.calendar_view == CalendarView::Day {
+                operation::scroll_to(
+                    Id::new(DAY_TIMELINE_SCROLLABLE_ID),
+                    operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(day_timeline_scroll_y(state.current_time_mins)),
+                    },
+                )
+            } else {
+                Task::none()
+            }
+        }
+        Message::SelectCalendarDay(year, month, day) => {
+            state.today = current_date();
+            state.current_time_mins = current_time_minutes();
+            state.selected_day = (year, month, day);
+            state.calendar_year = year;
+            state.calendar_month = month;
+            state.calendar_view = CalendarView::Day;
+            operation::scroll_to(
+                Id::new(DAY_TIMELINE_SCROLLABLE_ID),
+                operation::AbsoluteOffset {
+                    x: None,
+                    y: Some(day_timeline_scroll_y(state.current_time_mins)),
+                },
+            )
+        }
+        Message::SelectCalendarMonth(year, month) => {
+            state.calendar_year = year;
+            state.calendar_month = month;
+            state.calendar_view = CalendarView::Month;
+            Task::none()
+        }
+        Message::SetCalendarView(view) => {
+            state.calendar_view = view;
+            if view == CalendarView::Day {
+                state.today = current_date();
+                state.current_time_mins = current_time_minutes();
+                operation::scroll_to(
+                    Id::new(DAY_TIMELINE_SCROLLABLE_ID),
+                    operation::AbsoluteOffset {
+                        x: None,
+                        y: Some(day_timeline_scroll_y(state.current_time_mins)),
+                    },
+                )
+            } else {
+                Task::none()
+            }
+        }
+        Message::CalendarTimeTick => {
+            state.today = current_date();
+            state.current_time_mins = current_time_minutes();
             Task::none()
         }
         Message::ToggleLightTheme(is_light) => {
@@ -2132,15 +2364,21 @@ fn home_page(state: &Planner) -> Element<'_, Message> {
 
             button(
                 row![
-                    text(&board.name).size(15).width(Fill),
+                    text(&board.name).size(14).font(SEMIBOLD_FONT).width(Fill),
                     text(subtitle)
                         .size(13)
                         .style(|theme: &Theme| text::Style {
                             color: Some(Palette::from_theme(theme).text_muted),
                         }),
+                    text("›")
+                        .size(16)
+                        .style(|theme: &Theme| text::Style {
+                            color: Some(Palette::from_theme(theme).text_subtle),
+                        }),
                 ]
-                .spacing(12)
-                .padding([12, 14]),
+                .spacing(10)
+                .align_y(Vertical::Center)
+                .padding([10, 14]),
             )
             .on_press(Message::OpenBoard(board.id.clone()))
             .width(Fill)
@@ -2171,47 +2409,94 @@ fn home_page(state: &Planner) -> Element<'_, Message> {
         column(cards).spacing(8).into()
     };
 
+    let boards_label = if board_count == 1 {
+        "board in your workspace"
+    } else {
+        "boards in your workspace"
+    };
+    let tasks_label = if open_task_count == 1 {
+        "task to complete"
+    } else {
+        "tasks to complete"
+    };
+
+    let overview_row = row![
+        today_widget(state.today, radii),
+        container(
+            column![
+                text("BOARDS")
+                    .size(12)
+                    .font(BOLD_FONT)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_subtle),
+                    }),
+                text(board_count.to_string()).size(34).font(BOLD_FONT),
+                text(boards_label)
+                    .size(14)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_muted),
+                    }),
+            ]
+            .spacing(4)
+            .padding(18)
+        )
+        .width(Fill)
+        .height(Fill)
+        .style(move |t| surface_card_style(t, radii)),
+        container(
+            column![
+                text("OPEN TASKS")
+                    .size(12)
+                    .font(BOLD_FONT)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_subtle),
+                    }),
+                text(open_task_count.to_string()).size(34).font(BOLD_FONT),
+                text(tasks_label)
+                    .size(14)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_muted),
+                    }),
+            ]
+            .spacing(4)
+            .padding(18)
+        )
+        .width(Fill)
+        .height(Fill)
+        .style(move |t| surface_card_style(t, radii)),
+    ]
+    .spacing(16)
+    .height(124);
+
     scrollable(
         column![
-            text("An overview of your workspace.").size(20),
+            text("An overview of your workspace.")
+                .size(14)
+                .style(|theme: &Theme| text::Style {
+                    color: Some(Palette::from_theme(theme).text_muted),
+                }),
+            overview_row,
             container(
-                row![
-                    container(
-                        column![
-                            text("Your boards").size(20),
-                            text(board_count.to_string()).size(25),
-                            text("boards in your workspace").size(16),
-                        ]
-                        .spacing(8)
-                        .padding(16)
-                    )
-                    .width(Fill)
-                    .style(move |t| surface_card_style(t, radii)),
-                    container(
-                        column![
-                            text("Your tasks").size(20),
-                            text(open_task_count.to_string()).size(25),
-                            text("tasks to complete").size(16),
-                        ]
-                        .spacing(8)
-                        .padding(16)
-                    )
-                    .width(Fill)
-                    .style(move |t| surface_card_style(t, radii))
+                column![
+                    text("Recent boards").size(16).font(SEMIBOLD_FONT),
+                    container(Space::new().width(Fill).height(1))
+                        .width(Fill)
+                        .style(|theme: &Theme| container::Style {
+                            background: Some(Background::Color(
+                                Palette::from_theme(theme).border_subtle,
+                            )),
+                            ..Default::default()
+                        }),
+                    recent_section,
                 ]
-                .spacing(20)
-            )
-            .width(Fill),
-            container(
-                column![text("Recent boards").size(20), recent_section]
-                    .spacing(12)
-                    .padding(20)
+                .spacing(12)
+                .padding(18)
             )
             .width(Fill)
             .style(move |t| surface_card_style(t, radii))
         ]
         .spacing(16)
-        .padding(20),
+        .padding([0, 4]),
     )
     .height(Fill)
     .width(Fill)
@@ -2221,27 +2506,44 @@ fn home_page(state: &Planner) -> Element<'_, Message> {
 fn boards_page(state: &Planner) -> Element<'_, Message> {
     let radii = state.radii();
     let board_cards = state.boards.iter().map(|board| {
+        let block_count = board.blocks.len();
+        let meta = if block_count == 1 {
+            String::from("1 block")
+        } else {
+            format!("{} blocks", block_count)
+        };
+        let subtitle = if board.description.trim().is_empty() {
+            meta
+        } else {
+            board.description.clone()
+        };
+
         button(
             column![
-                text(&board.name).size(20),
-                text(&board.description).size(14),
+                text(&board.name).size(16).font(SEMIBOLD_FONT),
+                text(subtitle)
+                    .size(13)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_muted),
+                    }),
+                Space::new().height(4),
                 row![
-                    button(text("Rename").size(14))
+                    button(text("Rename").size(12).font(SEMIBOLD_FONT))
                         .on_press(Message::RequestRenameBoard(board.id.clone()))
-                        .padding([8, 12])
+                        .padding([6, 10])
                         .style(move |t, s| secondary_button_style(t, s, radii)),
-                    button(text("Delete").size(14))
+                    button(text("Delete").size(12).font(SEMIBOLD_FONT))
                         .on_press(Message::RequestDeleteBoard(board.id.clone()))
-                        .padding([8, 12])
+                        .padding([6, 10])
                         .style(move |t, s| danger_button_style(t, s, radii)),
                 ]
                 .spacing(8),
             ]
-            .spacing(10)
+            .spacing(6)
             .padding(16),
         )
         .on_press(Message::OpenBoard(board.id.clone()))
-        .width(220)
+        .width(230)
         .padding(0)
         .style(move |theme: &Theme, status| {
             let p = Palette::from_theme(theme);
@@ -2258,7 +2560,7 @@ fn boards_page(state: &Planner) -> Element<'_, Message> {
                 border: Border {
                     color: border_color,
                     width: 1.0,
-                    radius: radii.sm.into(),
+                    radius: radii.lg.into(),
                 },
                 ..button::Style::default()
             }
@@ -2270,15 +2572,24 @@ fn boards_page(state: &Planner) -> Element<'_, Message> {
 
     scrollable(
         column![
-            text("Your boards will appear here.").size(20),
-            button(text("Create Board").size(14))
-                .on_press(Message::CreateBoard)
-                .padding([10, 16])
-                .style(move |t, s| action_button_style(t, s, radii)),
+            row![
+                text("Manage and open your whiteboard workspaces.")
+                    .size(14)
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(Palette::from_theme(theme).text_muted),
+                    })
+                    .width(Fill),
+                button(text("+ Create Board").size(13).font(SEMIBOLD_FONT))
+                    .on_press(Message::CreateBoard)
+                    .padding([8, 14])
+                    .style(move |t, s| action_button_style(t, s, radii)),
+            ]
+            .spacing(12)
+            .align_y(Vertical::Center),
             cards,
         ]
         .spacing(16)
-        .padding(20),
+        .padding([0, 4]),
     )
     .width(Fill)
     .height(Fill)
@@ -2313,33 +2624,59 @@ fn board_page(state: &Planner) -> Element<'_, Message> {
 }
 
 fn planner_page(state: &Planner) -> Element<'_, Message> {
-    monthly_calendar(
-        state.calendar_year,
-        state.calendar_month,
-        state.today,
-        state.week_start,
-        state.radii(),
-    )
+    match state.calendar_view {
+        CalendarView::Month => monthly_calendar(
+            state.calendar_year,
+            state.calendar_month,
+            state.today,
+            state.week_start,
+            state.radii(),
+        ),
+        CalendarView::Day => daily_calendar(
+            state.selected_day,
+            state.today,
+            state.current_time_mins,
+            state.radii(),
+        ),
+        CalendarView::Year => yearly_calendar(
+            state.calendar_year,
+            state.today,
+            state.week_start,
+            state.radii(),
+        ),
+    }
 }
 
-fn active_choice_button_style(
+fn segmented_choice_button_style(
     theme: &Theme,
     status: button::Status,
-    radii: CornerRadii,
+    is_selected: bool,
+    radius: border::Radius,
 ) -> button::Style {
     let p = Palette::from_theme(theme);
-    let background = match status {
-        button::Status::Hovered | button::Status::Pressed => p.pill_active_hover,
-        _ => p.pill_active_bg,
+    let background = if is_selected {
+        match status {
+            button::Status::Hovered | button::Status::Pressed => p.pill_active_hover,
+            _ => p.pill_active_bg,
+        }
+    } else {
+        match status {
+            button::Status::Hovered | button::Status::Pressed => p.button_secondary_hover,
+            _ => p.surface_elevated,
+        }
     };
 
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: p.text_primary,
+        text_color: if is_selected {
+            p.text_primary
+        } else {
+            p.text_secondary
+        },
         border: Border {
-            color: p.pill_active_border,
-            width: 1.0,
-            radius: radii.sm.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius,
         },
         ..button::Style::default()
     }
@@ -2349,27 +2686,65 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
     let is_light = state.theme.is_light();
     let radii = state.radii();
     let week_start = state.week_start;
+    let seg_radius = radii.xs;
 
-    let week_start_button = |label: &'static str, value: WeekStart| {
-        let is_selected = week_start == value;
-        button(text(label).size(14))
-            .on_press(Message::SetWeekStart(value))
-            .padding([8, 14])
-            .style(move |theme, status| {
-                if is_selected {
-                    active_choice_button_style(theme, status, radii)
-                } else {
-                    secondary_button_style(theme, status, radii)
-                }
-            })
-    };
+    let week_start_control = container(
+        row![
+            button(text("Monday").size(13).font(SEMIBOLD_FONT))
+                .on_press(Message::SetWeekStart(WeekStart::Monday))
+                .padding([6, 14])
+                .style(move |theme, status| {
+                    segmented_choice_button_style(
+                        theme,
+                        status,
+                        week_start == WeekStart::Monday,
+                        border::Radius {
+                            top_left: seg_radius,
+                            bottom_left: seg_radius,
+                            top_right: 0.0,
+                            bottom_right: 0.0,
+                        },
+                    )
+                }),
+            button(text("Sunday").size(13).font(SEMIBOLD_FONT))
+                .on_press(Message::SetWeekStart(WeekStart::Sunday))
+                .padding([6, 14])
+                .style(move |theme, status| {
+                    segmented_choice_button_style(
+                        theme,
+                        status,
+                        week_start == WeekStart::Sunday,
+                        border::Radius {
+                            top_left: 0.0,
+                            bottom_left: 0.0,
+                            top_right: seg_radius,
+                            bottom_right: seg_radius,
+                        },
+                    )
+                }),
+        ]
+        .spacing(1)
+        .align_y(Vertical::Center),
+    )
+    .style(move |theme: &Theme| {
+        let p = Palette::from_theme(theme);
+        container::Style {
+            background: Some(Background::Color(p.border)),
+            border: Border {
+                color: p.border_strong,
+                width: 1.0,
+                radius: seg_radius.into(),
+            },
+            ..Default::default()
+        }
+    });
 
     let appearance_card = container(
         column![
-            text("Appearance").size(20),
+            text("Appearance").size(16).font(SEMIBOLD_FONT),
             row![
                 column![
-                    text("Theme").size(15),
+                    text("Theme").size(14).font(SEMIBOLD_FONT),
                     text("Switch between light and dark theme.")
                         .size(13)
                         .style(|theme: &Theme| text::Style {
@@ -2379,7 +2754,7 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
                 .spacing(4)
                 .width(Fill),
                 row![
-                    text("Dark").size(14).style(move |theme: &Theme| {
+                    text("Dark").size(13).font(SEMIBOLD_FONT).style(move |theme: &Theme| {
                         let p = Palette::from_theme(theme);
                         text::Style {
                             color: Some(if !is_light {
@@ -2390,7 +2765,7 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
                         }
                     }),
                     toggler(is_light).on_toggle(Message::ToggleLightTheme),
-                    text("Light").size(14).style(move |theme: &Theme| {
+                    text("Light").size(13).font(SEMIBOLD_FONT).style(move |theme: &Theme| {
                         let p = Palette::from_theme(theme);
                         text::Style {
                             color: Some(if is_light {
@@ -2408,7 +2783,7 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
             .align_y(Vertical::Center),
             row![
                 column![
-                    text("Corner rounding").size(15),
+                    text("Corner rounding").size(14).font(SEMIBOLD_FONT),
                     text("Adjust how rounded cards, buttons, and inputs appear.")
                         .size(13)
                         .style(|theme: &Theme| text::Style {
@@ -2426,7 +2801,8 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
                     .step(1.0_f32)
                     .width(160),
                     text(format!("{} px", state.corner_radius.round() as i32))
-                        .size(14)
+                        .size(13)
+                        .font(SEMIBOLD_FONT)
                         .width(44)
                         .style(|theme: &Theme| text::Style {
                             color: Some(Palette::from_theme(theme).text_secondary),
@@ -2443,10 +2819,10 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
                     background: Some(Background::Color(Palette::from_theme(theme).border_subtle)),
                     ..Default::default()
                 }),
-            text("Planner").size(17),
+            text("Planner").size(16).font(SEMIBOLD_FONT),
             row![
                 column![
-                    text("First day of the week").size(15),
+                    text("First day of the week").size(14).font(SEMIBOLD_FONT),
                     text("Choose whether the planner week starts on Monday or Sunday.")
                         .size(13)
                         .style(|theme: &Theme| text::Style {
@@ -2455,17 +2831,12 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
                 ]
                 .spacing(4)
                 .width(Fill),
-                row![
-                    week_start_button("Monday", WeekStart::Monday),
-                    week_start_button("Sunday", WeekStart::Sunday),
-                ]
-                .spacing(8)
-                .align_y(Vertical::Center),
+                week_start_control,
             ]
             .spacing(16)
             .align_y(Vertical::Center),
         ]
-        .spacing(20)
+        .spacing(18)
         .padding(20),
     )
     .width(Fill)
@@ -2474,14 +2845,14 @@ fn settings_page(state: &Planner) -> Element<'_, Message> {
     scrollable(
         column![
             text("Manage your application preferences.")
-                .size(15)
+                .size(14)
                 .style(|theme: &Theme| text::Style {
                     color: Some(Palette::from_theme(theme).text_muted),
                 }),
             appearance_card,
         ]
         .spacing(16)
-        .padding(20),
+        .padding([0, 4]),
     )
     .width(Fill)
     .height(Fill)
@@ -2626,7 +2997,15 @@ fn subscription(state: &Planner) -> Subscription<Message> {
         Subscription::none()
     };
 
-    Subscription::batch([keyboard_sub, anim_sub])
+    let clock_sub = if state.current_page == Page::Planner
+        && state.calendar_view == CalendarView::Day
+    {
+        time::every(Duration::from_secs(30)).map(|_| Message::CalendarTimeTick)
+    } else {
+        Subscription::none()
+    };
+
+    Subscription::batch([keyboard_sub, anim_sub, clock_sub])
 }
 
 // Information associated with each page
@@ -2663,7 +3042,7 @@ mod tests {
         assert_eq!(state.command_palette_selected, 0);
 
         let _ = update(&mut state, Message::CommandPaletteSelectPrevious);
-        assert_eq!(state.command_palette_selected, 3);
+        assert_eq!(state.command_palette_selected, 5);
 
         let _ = update(&mut state, Message::CommandPaletteSelectNext);
         assert_eq!(state.command_palette_selected, 0);
@@ -2687,9 +3066,34 @@ mod tests {
 
         let _ = update(&mut state, Message::CommandPaletteExecuteSelected);
         assert_eq!(state.current_page, Page::Planner);
+        assert_eq!(state.calendar_view, CalendarView::Month);
         assert!(!state.command_palette_open);
         assert!(state.command_query.is_empty());
         assert_eq!(state.command_palette_selected, 0);
+
+        // Open Planner directly in Today's Day view via command palette
+        state.selected_day = (2020, 1, 1);
+        let _ = update(&mut state, Message::OpenCommandPalette);
+        let _ = update(
+            &mut state,
+            Message::CommandPaletteQueryChanged(String::from("planner (today)")),
+        );
+        let _ = update(&mut state, Message::CommandPaletteExecuteSelected);
+        assert_eq!(state.current_page, Page::Planner);
+        assert_eq!(state.calendar_view, CalendarView::Day);
+        assert_eq!(state.selected_day, state.today);
+        assert!(!state.command_palette_open);
+
+        // Open Planner in Year view via command palette
+        let _ = update(&mut state, Message::OpenCommandPalette);
+        let _ = update(
+            &mut state,
+            Message::CommandPaletteQueryChanged(String::from("planner (year")),
+        );
+        let _ = update(&mut state, Message::CommandPaletteExecuteSelected);
+        assert_eq!(state.current_page, Page::Planner);
+        assert_eq!(state.calendar_view, CalendarView::Year);
+        assert!(!state.command_palette_open);
     }
 
     #[test]
@@ -2932,6 +3336,48 @@ mod tests {
     }
 
     #[test]
+    fn calendar_daily_view_selection_and_day_navigation() {
+        let mut state = Planner::default();
+        assert_eq!(state.calendar_view, CalendarView::Month);
+
+        let _ = update(&mut state, Message::SelectCalendarDay(2026, 12, 31));
+        assert_eq!(state.calendar_view, CalendarView::Day);
+        assert_eq!(state.selected_day, (2026, 12, 31));
+        assert_eq!((state.calendar_year, state.calendar_month), (2026, 12));
+
+        let _ = update(&mut state, Message::CalendarNextDay);
+        assert_eq!(state.selected_day, (2027, 1, 1));
+        assert_eq!((state.calendar_year, state.calendar_month), (2027, 1));
+
+        let _ = update(&mut state, Message::CalendarPrevDay);
+        assert_eq!(state.selected_day, (2026, 12, 31));
+        assert_eq!((state.calendar_year, state.calendar_month), (2026, 12));
+
+        let _ = update(&mut state, Message::SetCalendarView(CalendarView::Month));
+        assert_eq!(state.calendar_view, CalendarView::Month);
+    }
+
+    #[test]
+    fn calendar_year_view_navigation_and_month_selection() {
+        let mut state = Planner::default();
+        state.calendar_year = 2026;
+        state.calendar_month = 12;
+
+        let _ = update(&mut state, Message::SetCalendarView(CalendarView::Year));
+        assert_eq!(state.calendar_view, CalendarView::Year);
+
+        let _ = update(&mut state, Message::CalendarNextYear);
+        assert_eq!(state.calendar_year, 2027);
+
+        let _ = update(&mut state, Message::CalendarPrevYear);
+        assert_eq!(state.calendar_year, 2026);
+
+        let _ = update(&mut state, Message::SelectCalendarMonth(2026, 4));
+        assert_eq!(state.calendar_view, CalendarView::Month);
+        assert_eq!((state.calendar_year, state.calendar_month), (2026, 4));
+    }
+
+    #[test]
     fn table_block_rename_board_and_command_palette_open_board() {
         let mut state = Planner::default();
         let _ = update(&mut state, Message::CreateBoard);
@@ -3163,5 +3609,49 @@ mod tests {
 
         let _ = update(&mut state, Message::SetWeekStart(WeekStart::Sunday));
         assert_eq!(state.week_start, WeekStart::Sunday);
+    }
+
+    #[test]
+    fn snap_to_grid_toggle_snaps_new_moved_and_resized_blocks() {
+        let mut state = Planner::default();
+        let _ = update(&mut state, Message::CreateBoard);
+        let _ = update(&mut state, Message::ConfirmCreateBoard);
+        let board_id = state.boards[0].id.clone();
+        let _ = update(&mut state, Message::OpenBoard(board_id));
+
+        assert!(!state.boards[0].snap_to_grid);
+        let _ = update(&mut state, Message::ToggleSnapToGrid);
+        assert!(state.boards[0].snap_to_grid);
+
+        // New block placed at raw (48.0, 48.0) snaps to (40.0, 40.0) for GRID_SIZE = 20.0
+        let _ = update(&mut state, Message::AddTextBlock);
+        let block = &state.boards[0].blocks[0];
+        let block_id = block.id.clone();
+        assert!((block.x - 40.0).abs() < 0.01);
+        assert!((block.y - 40.0).abs() < 0.01);
+
+        // Move block with non-grid delta -> snaps to nearest grid intersection
+        let _ = update(&mut state, Message::StartDragBlock(block_id.clone()));
+        let _ = update(&mut state, Message::CommitBlockMove(block_id.clone(), 33.0, 14.0));
+        let block = &state.boards[0].blocks[0];
+        assert!((block.x - 80.0).abs() < 0.01);
+        assert!((block.y - 60.0).abs() < 0.01);
+
+        // Resize block with non-grid delta -> snaps on drag end
+        let _ = update(&mut state, Message::StartResizeBlock(block_id.clone()));
+        let _ = update(&mut state, Message::ResizeBlockBy(block_id.clone(), 27.0, 13.0));
+        let _ = update(&mut state, Message::EndCanvasDrag);
+        let block = &state.boards[0].blocks[0];
+        assert!((block.width - 300.0).abs() < 0.01);
+        assert!((block.height - 220.0).abs() < 0.01);
+
+        // Turning snap off allows free-form movement again
+        let _ = update(&mut state, Message::ToggleSnapToGrid);
+        assert!(!state.boards[0].snap_to_grid);
+        let _ = update(&mut state, Message::StartDragBlock(block_id.clone()));
+        let _ = update(&mut state, Message::CommitBlockMove(block_id.clone(), 7.0, 9.0));
+        let block = &state.boards[0].blocks[0];
+        assert!((block.x - 87.0).abs() < 0.01);
+        assert!((block.y - 69.0).abs() < 0.01);
     }
 }

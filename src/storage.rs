@@ -167,6 +167,7 @@ fn write_board(out: &mut String, board: &Board) {
     write_field_f32(out, 4, "pan_x", board.pan_x, true);
     write_field_f32(out, 4, "pan_y", board.pan_y, true);
     write_field_f32(out, 4, "zoom", board.zoom, true);
+    write_field_bool(out, 4, "snap_to_grid", board.snap_to_grid, true);
     write_field_u64(out, 4, "last_opened_at", board.last_opened_at, true);
     out.push_str("    \"blocks\": [");
     if !board.blocks.is_empty() {
@@ -456,6 +457,9 @@ fn parse_board(val: &JsonValue) -> Option<Board> {
         .and_then(JsonValue::as_f32)
         .unwrap_or(1.0)
         .clamp(0.4, 2.5);
+    let snap_to_grid = get_field(obj, "snap_to_grid")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
     let last_opened_at = get_field(obj, "last_opened_at")
         .and_then(JsonValue::as_u64)
         .unwrap_or(0);
@@ -487,6 +491,7 @@ fn parse_board(val: &JsonValue) -> Option<Board> {
         pan_x,
         pan_y,
         zoom,
+        snap_to_grid,
         last_opened_at,
     })
 }
@@ -848,6 +853,7 @@ mod tests {
         board.pan_x = -42.5;
         board.pan_y = 18.25;
         board.zoom = 1.25;
+        board.snap_to_grid = true;
         board.blocks.push(CanvasBlock {
             id: String::from("blk-1"),
             x: 100.0,

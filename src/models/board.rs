@@ -136,6 +136,7 @@ pub(crate) struct Board {
     pub pan_x: f32,
     pub pan_y: f32,
     pub zoom: f32,
+    pub snap_to_grid: bool,
     pub last_opened_at: u64,
 }
 
@@ -150,6 +151,7 @@ impl Board {
             pan_x: 0.0,
             pan_y: 0.0,
             zoom: 1.0,
+            snap_to_grid: false,
             last_opened_at: 0,
         }
     }

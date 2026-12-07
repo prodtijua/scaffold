@@ -1,4 +1,14 @@
-use iced::{Color, Theme};
+use iced::{Color, Font, Theme, font};
+
+pub(crate) const BOLD_FONT: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
+
+pub(crate) const SEMIBOLD_FONT: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
 
 pub(crate) const DEFAULT_CORNER_RADIUS: f32 = 10.0;
 pub(crate) const MIN_CORNER_RADIUS: f32 = 0.0;
@@ -66,9 +76,10 @@ pub(crate) struct Palette {
     pub surface_elevated: Color,
     pub surface_header: Color,
     pub canvas_bg: Color,
-    pub empty_cell_bg: Color,
+    pub grid_line: Color,
+    pub grid_line_major: Color,
     pub weekend_cell_bg: Color,
-    pub weekend_label: Color,
+    pub calendar_today_red: Color,
     pub input_bg: Color,
     pub table_header_bg: Color,
     pub border_subtle: Color,
@@ -117,9 +128,10 @@ impl Palette {
             surface_elevated: Color::from_rgb(0.16, 0.16, 0.16),
             surface_header: Color::from_rgb(0.19, 0.19, 0.19),
             canvas_bg: Color::from_rgb(0.11, 0.11, 0.11),
-            empty_cell_bg: Color::from_rgb(0.11, 0.11, 0.11),
+            grid_line: Color::from_rgb(0.155, 0.155, 0.16),
+            grid_line_major: Color::from_rgb(0.205, 0.205, 0.215),
             weekend_cell_bg: Color::from_rgb(0.125, 0.125, 0.125),
-            weekend_label: Color::from_rgb(0.92, 0.36, 0.36),
+            calendar_today_red: Color::from_rgb(0.95, 0.28, 0.25),
             input_bg: Color::from_rgb(0.13, 0.13, 0.13),
             table_header_bg: Color::from_rgb(0.20, 0.20, 0.20),
             border_subtle: Color::from_rgb(0.19, 0.19, 0.19),
@@ -160,9 +172,10 @@ impl Palette {
             surface_elevated: Color::from_rgb(0.99, 0.99, 1.0),
             surface_header: Color::from_rgb(0.91, 0.92, 0.94),
             canvas_bg: Color::from_rgb(0.92, 0.93, 0.95),
-            empty_cell_bg: Color::from_rgb(0.93, 0.94, 0.95),
+            grid_line: Color::from_rgb(0.865, 0.878, 0.90),
+            grid_line_major: Color::from_rgb(0.80, 0.82, 0.855),
             weekend_cell_bg: Color::from_rgb(0.90, 0.91, 0.93),
-            weekend_label: Color::from_rgb(0.80, 0.18, 0.20),
+            calendar_today_red: Color::from_rgb(0.92, 0.22, 0.20),
             input_bg: Color::from_rgb(1.0, 1.0, 1.0),
             table_header_bg: Color::from_rgb(0.92, 0.93, 0.95),
             border_subtle: Color::from_rgb(0.86, 0.87, 0.89),
